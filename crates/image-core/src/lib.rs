@@ -59,6 +59,11 @@ impl std::error::Error for Error {
 }
 
 /// Target (or passthrough) encoding of an image.
+///
+/// Covers both formats the core can encode and the SVG passthrough, which the
+/// core never rasterizes but GPUI renders itself. Encoding accepts the
+/// [`EncodableFormat`] subset, so "SVG cannot be encoded" is a compile-time
+/// fact rather than a runtime error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EncodedFormat {
     /// PNG.
@@ -105,16 +110,78 @@ impl EncodedFormat {
             EncodedFormat::Svg => "image/svg+xml",
         }
     }
+}
 
-    fn image_format(self) -> Result<image::ImageFormat, Error> {
+/// A format the core can serialize pixels into.
+///
+/// Deliberately excludes [`EncodedFormat::Svg`]: SVG is a bridge
+/// passthrough, not something the core encodes, so encoding calls take
+/// this type and the error case disappears at compile time. AVIF is also
+/// absent: GPUI's renderer has no AVIF `ImageFormat`, so encoded AVIF
+/// could never reach the bridge — the `avif` feature stays decode-only
+/// on [`EncodedFormat`]'s format family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EncodableFormat {
+    /// PNG.
+    Png,
+    /// JPEG.
+    Jpeg,
+    /// GIF (first frame only).
+    Gif,
+    /// WebP.
+    WebP,
+    /// BMP.
+    Bmp,
+    /// TIFF.
+    Tiff,
+}
+
+impl EncodableFormat {
+    /// File extension without a leading dot.
+    pub const fn extension(self) -> &'static str {
         match self {
-            EncodedFormat::Png => Ok(image::ImageFormat::Png),
-            EncodedFormat::Jpeg => Ok(image::ImageFormat::Jpeg),
-            EncodedFormat::Gif => Ok(image::ImageFormat::Gif),
-            EncodedFormat::WebP => Ok(image::ImageFormat::WebP),
-            EncodedFormat::Bmp => Ok(image::ImageFormat::Bmp),
-            EncodedFormat::Tiff => Ok(image::ImageFormat::Tiff),
-            EncodedFormat::Svg => Err(Error::UnsupportedFormat("svg")),
+            EncodableFormat::Png => "png",
+            EncodableFormat::Jpeg => "jpg",
+            EncodableFormat::Gif => "gif",
+            EncodableFormat::WebP => "webp",
+            EncodableFormat::Bmp => "bmp",
+            EncodableFormat::Tiff => "tiff",
+        }
+    }
+
+    /// Canonical MIME type.
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            EncodableFormat::Png => "image/png",
+            EncodableFormat::Jpeg => "image/jpeg",
+            EncodableFormat::Gif => "image/gif",
+            EncodableFormat::WebP => "image/webp",
+            EncodableFormat::Bmp => "image/bmp",
+            EncodableFormat::Tiff => "image/tiff",
+        }
+    }
+
+    fn image_format(self) -> image::ImageFormat {
+        match self {
+            EncodableFormat::Png => image::ImageFormat::Png,
+            EncodableFormat::Jpeg => image::ImageFormat::Jpeg,
+            EncodableFormat::Gif => image::ImageFormat::Gif,
+            EncodableFormat::WebP => image::ImageFormat::WebP,
+            EncodableFormat::Bmp => image::ImageFormat::Bmp,
+            EncodableFormat::Tiff => image::ImageFormat::Tiff,
+        }
+    }
+}
+
+impl From<EncodableFormat> for EncodedFormat {
+    fn from(format: EncodableFormat) -> Self {
+        match format {
+            EncodableFormat::Png => EncodedFormat::Png,
+            EncodableFormat::Jpeg => EncodedFormat::Jpeg,
+            EncodableFormat::Gif => EncodedFormat::Gif,
+            EncodableFormat::WebP => EncodedFormat::WebP,
+            EncodableFormat::Bmp => EncodedFormat::Bmp,
+            EncodableFormat::Tiff => EncodedFormat::Tiff,
         }
     }
 }
@@ -240,10 +307,12 @@ impl Filter {
 ///     .thumbnail(512)
 ///     .filter(Filter::brightness(10))
 ///     .rotate(Rotation::Deg90);
-/// let png = buffer.encode(EncodedFormat::Png)?;
+/// let png = buffer.encode(EncodableFormat::Png)?;
 /// ```
 pub struct ImageBuffer {
     image: image::DynamicImage,
+    /// EXIF orientation of the source bytes (`1`-`8`, `1` when absent).
+    orientation: u8,
 }
 
 impl ImageBuffer {
@@ -256,7 +325,10 @@ impl ImageBuffer {
             return Err(Error::EmptyInput);
         }
         let image = image::load_from_memory(bytes).map_err(Error::Decode)?;
-        Ok(Self { image })
+        Ok(Self {
+            image,
+            orientation: sniff_exif_orientation(bytes).unwrap_or(1),
+        })
     }
 
     /// Build a buffer from raw RGBA pixels (4 bytes per pixel, row-major).
@@ -274,7 +346,10 @@ impl ImageBuffer {
         }
         image::RgbaImage::from_raw(width, height, pixels)
             .map(image::DynamicImage::ImageRgba8)
-            .map(|image| Self { image })
+            .map(|image| Self {
+                image,
+                orientation: 1,
+            })
             .ok_or(Error::InvalidPixels {
                 width,
                 height,
@@ -389,31 +464,151 @@ impl ImageBuffer {
 
     /// Normalize the buffer according to its EXIF orientation tag.
     ///
-    /// Phase 1 is a passthrough: the buffer is returned unchanged. Phase 2
-    /// wires an EXIF parser (feature-gated) and applies the rotation/flip the
-    /// tag requires. The method exists now so pipelines do not change shape
-    /// when the real implementation lands.
+    /// The orientation is sniffed from the source bytes at [`ImageBuffer::decode`]
+    /// time and baked in here by the equivalent rotate/flip; the stored tag
+    /// resets to `1`, so calling this twice is a no-op the second time. The
+    /// orientation is only meaningful immediately after decode: any later
+    /// `rotate`/`flip` call is not tracked.
     pub fn auto_orient(self) -> Self {
-        // TODO(phase-2): parse the EXIF orientation tag and rotate/flip.
+        let orientation = self.orientation;
+        let mut oriented = self.apply_orientation(orientation);
+        oriented.orientation = 1;
+        oriented
+    }
+
+    /// Apply the pixel transform the EXIF orientation value asks for.
+    fn apply_orientation(mut self, orientation: u8) -> Self {
+        self.image = match orientation {
+            2 => self.image.fliph(),
+            3 => self.image.rotate180(),
+            4 => self.image.flipv(),
+            5 => self.image.rotate90().fliph(),
+            6 => self.image.rotate90(),
+            7 => self.image.rotate90().flipv(),
+            8 => self.image.rotate270(),
+            _ => self.image,
+        };
         self
     }
 
     /// Serialize the buffer into the target format.
-    pub fn encode(&self, format: EncodedFormat) -> Result<Vec<u8>, Error> {
-        let format = format.image_format()?;
+    pub fn encode(&self, format: EncodableFormat) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
         self.image
-            .write_to(&mut Cursor::new(&mut bytes), format)
+            .write_to(&mut Cursor::new(&mut bytes), format.image_format())
             .map_err(Error::Encode)?;
         Ok(bytes)
     }
 
     /// Serialize the buffer into an [`EncodedImage`] that the GPUI bridge
     /// can hand to the renderer.
-    pub fn to_encoded(self, format: EncodedFormat) -> Result<EncodedImage, Error> {
+    pub fn to_encoded(self, format: EncodableFormat) -> Result<EncodedImage, Error> {
         let bytes = self.encode(format)?;
-        Ok(EncodedImage { bytes, format })
+        Ok(EncodedImage {
+            bytes,
+            format: format.into(),
+        })
     }
+}
+
+/// The EXIF orientation tag id: `SHORT` in IFD0, values `1`-`8`.
+const EXIF_ORIENTATION_TAG: u16 = 0x0112;
+
+/// Sniff the EXIF orientation (`1`-`8`) out of encoded JPEG or TIFF bytes.
+///
+/// A minimal reader, not a full EXIF library: it walks the JPEG segments for
+/// the first `Exif\0\0` APP1 payload (or treats the bytes as TIFF directly)
+/// and reads the `SHORT` orientation entry in IFD0. Anything malformed yields
+/// `None`, and the caller falls back to `1` (no correction).
+fn sniff_exif_orientation(bytes: &[u8]) -> Option<u8> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        parse_tiff_orientation(jpeg_exif_segment(bytes)?)
+    } else {
+        parse_tiff_orientation(bytes)
+    }
+}
+
+/// Extract the TIFF block following the `Exif\0\0` header of the first APP1
+/// segment, scanning only up to the start of scan (`SOS`), where it must sit.
+fn jpeg_exif_segment(bytes: &[u8]) -> Option<&[u8]> {
+    let mut i = 2usize;
+    loop {
+        if i + 4 > bytes.len() || bytes[i] != 0xFF {
+            return None;
+        }
+        match bytes[i + 1] {
+            // APP1: length-prefixed, payload starts with the Exif header.
+            0xE1 => {
+                let length = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+                let segment = bytes.get(i + 4..(i + 2 + length).min(bytes.len()))?;
+                return if segment.starts_with(b"Exif\0\0") {
+                    segment.get(6..)
+                } else {
+                    None
+                };
+            }
+            // Standalone markers carry no length and continue the scan.
+            0xD8 | 0x01 | 0xD0..=0xD7 => i += 2,
+            // The scan starts past the point where APP1 can appear.
+            0xD9 | 0xDA => return None,
+            // Every other marker is length-prefixed; skip its payload.
+            _ => {
+                let length = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+                if length < 2 {
+                    return None;
+                }
+                i += 2 + length;
+            }
+        }
+    }
+}
+
+/// Read the IFD0 orientation entry of a TIFF (or APP1-embedded TIFF) block.
+fn parse_tiff_orientation(tiff: &[u8]) -> Option<u8> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let little_endian = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    if read_u16(tiff, 2, little_endian)? != 42 {
+        return None;
+    }
+    let ifd0 = read_u32(tiff, 4, little_endian)? as usize;
+    let entries = read_u16(tiff, ifd0, little_endian)? as usize;
+    for n in 0..entries {
+        let entry = ifd0.checked_add(2 + n * 12)?;
+        if read_u16(tiff, entry, little_endian)? != EXIF_ORIENTATION_TAG {
+            continue;
+        }
+        // Orientation is SHORT (type 3), one value, stored inline in the
+        // entry: first byte pair when little-endian, last pair when big.
+        let value = read_u16(tiff, entry + 8, little_endian)?;
+        return (1..=8).contains(&value).then_some(value as u8);
+    }
+    None
+}
+
+/// Bounds-checked little/big-endian `u16` read.
+fn read_u16(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u16> {
+    let raw = bytes.get(offset..offset + 2)?;
+    Some(if little_endian {
+        u16::from_le_bytes([raw[0], raw[1]])
+    } else {
+        u16::from_be_bytes([raw[0], raw[1]])
+    })
+}
+
+/// Bounds-checked little/big-endian `u32` read.
+fn read_u32(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u32> {
+    let raw = bytes.get(offset..offset + 4)?;
+    Some(if little_endian {
+        u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+    } else {
+        u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]])
+    })
 }
 
 /// Encoded image bytes plus their format: the handoff to `bridge`.
@@ -471,6 +666,7 @@ mod tests {
         }
         ImageBuffer {
             image: DynamicImage::ImageRgba8(pixels),
+            orientation: 1,
         }
     }
 
@@ -497,7 +693,7 @@ mod tests {
     #[test]
     fn test_png_round_trip_preserves_dimensions() {
         let buffer = checkerboard(12, 8);
-        let bytes = buffer.encode(EncodedFormat::Png).expect("encode png");
+        let bytes = buffer.encode(EncodableFormat::Png).expect("encode png");
         assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
         let decoded = ImageBuffer::decode(&bytes).expect("decode png");
         assert_eq!(decoded.dimensions(), (12, 8));
@@ -511,10 +707,18 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_rejects_svg_passthrough_format() {
-        let buffer = checkerboard(4, 4);
-        let error = buffer.encode(EncodedFormat::Svg).unwrap_err();
-        assert!(matches!(error, Error::UnsupportedFormat("svg")));
+    fn test_encodable_format_maps_into_encoded_format() {
+        // Every encodable format round-trips into the passthrough enum.
+        assert_eq!(
+            EncodedFormat::from(EncodableFormat::Png),
+            EncodedFormat::Png
+        );
+        assert_eq!(
+            EncodedFormat::from(EncodableFormat::Tiff),
+            EncodedFormat::Tiff
+        );
+        assert_eq!(EncodableFormat::Jpeg.extension(), "jpg");
+        assert_eq!(EncodableFormat::WebP.mime_type(), "image/webp");
     }
 
     #[test]
@@ -535,21 +739,15 @@ mod tests {
     #[test]
     fn test_rotate_swaps_dimensions_on_quarter_turns() {
         assert_eq!(
-            checkerboard(12, 8)
-                .rotate(Rotation::Deg90)
-                .dimensions(),
+            checkerboard(12, 8).rotate(Rotation::Deg90).dimensions(),
             (8, 12)
         );
         assert_eq!(
-            checkerboard(12, 8)
-                .rotate(Rotation::Deg270)
-                .dimensions(),
+            checkerboard(12, 8).rotate(Rotation::Deg270).dimensions(),
             (8, 12)
         );
         assert_eq!(
-            checkerboard(12, 8)
-                .rotate(Rotation::Deg180)
-                .dimensions(),
+            checkerboard(12, 8).rotate(Rotation::Deg180).dimensions(),
             (12, 8)
         );
     }
@@ -584,15 +782,79 @@ mod tests {
         let bytes = checkerboard(64, 32)
             .thumbnail(32)
             .filter(Filter::Grayscale)
-            .encode(EncodedFormat::Png)
+            .encode(EncodableFormat::Png)
             .expect("encode pipeline result");
         let decoded = ImageBuffer::decode(&bytes).expect("decode pipeline result");
         assert_eq!(decoded.dimensions(), (32, 16));
     }
 
     #[test]
-    fn test_auto_orient_is_currently_a_passthrough() {
+    fn test_auto_orient_without_exif_is_identity() {
         let buffer = checkerboard(6, 4).auto_orient();
         assert_eq!(buffer.dimensions(), (6, 4));
+    }
+
+    #[test]
+    fn test_auto_orient_applies_and_resets() {
+        // Orientation 6 (90° CW) swaps a 12x8 buffer to 8x12.
+        let buffer = ImageBuffer {
+            image: DynamicImage::ImageRgba8(RgbaImage::new(12, 8)),
+            orientation: 6,
+        };
+        let oriented = buffer.auto_orient();
+        assert_eq!(oriented.dimensions(), (8, 12));
+        assert_eq!(oriented.orientation, 1);
+        // A second pass is a no-op once the tag is cleared.
+        assert_eq!(oriented.auto_orient().dimensions(), (8, 12));
+
+        // Orientation 5 is transpose: 90° CW then a horizontal flip.
+        let transposed = ImageBuffer {
+            image: DynamicImage::ImageRgba8(RgbaImage::new(12, 8)),
+            orientation: 5,
+        }
+        .auto_orient();
+        assert_eq!(transposed.dimensions(), (8, 12));
+    }
+
+    #[test]
+    fn test_sniff_jpeg_app1_orientation() {
+        // SOI + APP1 carrying a little-endian TIFF block whose IFD0 holds
+        // orientation 6.
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x20];
+        bytes.extend_from_slice(b"Exif\0\0");
+        bytes.extend_from_slice(&[
+            b'I', b'I', 0x2A, 0x00, // II, magic 42
+            0x08, 0x00, 0x00, 0x00, // IFD0 at 8
+            0x01, 0x00, // one entry
+            0x12, 0x01, // tag 0x0112
+            0x03, 0x00, // type SHORT
+            0x01, 0x00, 0x00, 0x00, // count 1
+            0x06, 0x00, 0x00, 0x00, // value 6 (inline, LE)
+            0x00, 0x00, 0x00, 0x00, // no next IFD
+        ]);
+        assert_eq!(sniff_exif_orientation(&bytes), Some(6));
+
+        // No APP1 before SOS: no orientation.
+        let plain = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02];
+        assert_eq!(sniff_exif_orientation(&plain), None);
+    }
+
+    #[test]
+    fn test_sniff_tiff_orientation_big_endian() {
+        // MM byte order, magic 42, orientation 8 stored in the high bytes.
+        let bytes = [
+            b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(sniff_exif_orientation(&bytes), Some(8));
+    }
+
+    #[test]
+    fn test_sniff_rejects_out_of_range_orientation() {
+        let bytes = [
+            b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(sniff_exif_orientation(&bytes), None);
     }
 }

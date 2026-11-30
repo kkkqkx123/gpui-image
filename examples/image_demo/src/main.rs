@@ -18,8 +18,8 @@
 
 use gpui_image::bridge;
 use gpui_image::component::{Image, ImageFallback};
-use gpui_image::core::{EncodedFormat, EncodedImage, Filter, ImageBuffer};
-use gpui_kit::component::{Size, Sizable as _, spinner::Spinner};
+use gpui_image::core::{EncodableFormat, EncodedFormat, EncodedImage, Filter, ImageBuffer};
+use gpui_kit::component::{Sizable as _, Size, spinner::Spinner};
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ObjectFit, ParentElement as _, Render, Styled as _,
     Window, WindowOptions, div,
@@ -42,7 +42,7 @@ fn procedural_png() -> Vec<u8> {
     ImageBuffer::from_rgba8(SIDE, SIDE, pixels)
         .expect("procedural pixels match their dimensions")
         .filter(Filter::unsharp(1.0, 5))
-        .encode(EncodedFormat::Png)
+        .encode(EncodableFormat::Png)
         .expect("encode procedural png")
 }
 
@@ -55,7 +55,7 @@ fn load_from_disk(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let decoded =
         ImageBuffer::decode(&bytes).map_err(|e| format!("decode {}: {e}", path.display()))?;
     decoded
-        .encode(EncodedFormat::Png)
+        .encode(EncodableFormat::Png)
         .map_err(|e| format!("re-encode {}: {e}", path.display()))
 }
 
@@ -97,16 +97,12 @@ impl Render for Demo {
             .size_full()
             .child(self.caption.clone())
             .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(card)
-                    .child(
-                        // The always-fallback card: no source at all.
-                        Image::new()
-                            .with_size(Size::Large)
-                            .placeholder(ImageFallback::new().child(Spinner::new().small())),
-                    ),
+                div().flex().gap_4().child(card).child(
+                    // The always-fallback card: no source at all.
+                    Image::new()
+                        .with_size(Size::Large)
+                        .placeholder(ImageFallback::new().child(Spinner::new().small())),
+                ),
             )
     }
 }
@@ -136,7 +132,9 @@ fn main() {
                 fit_name = Box::leak(parsed.into_boxed_str()) as &str;
             }
             other => {
-                eprintln!("unknown argument {other:?}; usage: image_demo [--path FILE] [--fit cover|contain|fill|scale-down]");
+                eprintln!(
+                    "unknown argument {other:?}; usage: image_demo [--path FILE] [--fit cover|contain|fill|scale-down]"
+                );
                 std::process::exit(2);
             }
         }
@@ -170,7 +168,11 @@ fn main() {
         };
 
         gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|_| Demo { source, fit_name, caption })
+            cx.new(|_| Demo {
+                source,
+                fit_name,
+                caption,
+            })
         })
         .expect("open the image demo window");
     });

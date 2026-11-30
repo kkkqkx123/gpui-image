@@ -6,7 +6,7 @@
 //! | Path          | Contents                 | GPUI dependency    |
 //! | ------------- | ------------------------ | -------------------- |
 //! | [`core`]      | decoding / processing    | none               |
-//! | [`bridge`]    | `ImageSource` + cache    | exactly one flavor |
+//! | [`bridge`]    | `ImageSource`, cache, `ImageLoader` | exactly one flavor |
 //! | [`component`] | `Image` / `ImageFallback`| `component` feature|
 //!
 //! ## GPUI flavors
@@ -18,12 +18,12 @@
 //!
 //! ```ignore
 //! // Decode, process, display.
-//! use gpui_image::core::{EncodedFormat, Filter, ImageBuffer};
+//! use gpui_image::core::{EncodableFormat, Filter, ImageBuffer};
 //!
 //! let buffer = ImageBuffer::decode(&bytes)?
 //!     .thumbnail(512)
 //!     .filter(Filter::unsharp(1.0, 5));
-//! let encoded = buffer.to_encoded(EncodedFormat::Png)?;
+//! let encoded = buffer.to_encoded(EncodableFormat::Png)?;
 //! let source = gpui_image::bridge::image_source(encoded);
 //! ```
 

@@ -35,14 +35,23 @@
 ## 示例
 
 ```rust,ignore
-use gpui_image::core::{EncodedFormat, Filter, ImageBuffer};
+use gpui_image::core::{EncodableFormat, Filter, ImageBuffer};
 
 let buffer = ImageBuffer::decode(&bytes)?
     .thumbnail(512)
     .filter(Filter::unsharp(1.0, 5));
-let encoded = buffer.to_encoded(EncodedFormat::Png)?;
-let source = gpui_image::bridge::ImageSource::from(encoded);
+let encoded = buffer.to_encoded(EncodableFormat::Png)?;
+let source = gpui_image::bridge::image_source(encoded);
 ```
 
-可运行应用见 `examples/image_demo`，完整设计（中文）见宿主仓库的
+## 格式
+
+解码（按 feature 门控）：默认 PNG、JPEG、GIF、WebP、BMP；TIFF 与 AVIF 经
+`tiff` / `avif` feature 显式启用。编码（`EncodableFormat`）：PNG、JPEG、
+GIF、WebP、BMP、TIFF。SVG 既不解码也不编码——以
+`EncodedImage::passthrough` 直通，由 GPUI 自行渲染。AVIF 仅支持解码：
+GPUI 没有 AVIF 的 `ImageFormat`，编码出的 AVIF 无法进入渲染桥。
+
+可运行应用见 `examples/image_demo`；**已实现能力的权威清单**（含 EXIF
+支持的确切范围）见 `docs/features.md`；完整设计见宿主仓库的
 `docs/plan/image-processing-display.md`。

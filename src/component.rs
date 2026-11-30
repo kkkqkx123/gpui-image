@@ -26,17 +26,38 @@ compile_error!("enable exactly one of the `gpui-kit` or `gpui-fast` features");
 
 // Both flavors arrive under a renamed dependency, so the selected one takes
 // the name `gpui` here.
-#[cfg(all(feature = "gpui-kit", not(feature = "gpui-fast")))]
-extern crate gpui_kit_backend as gpui;
 #[cfg(all(feature = "gpui-fast", not(feature = "gpui-kit")))]
 extern crate gpui_fast_backend as gpui;
+#[cfg(all(feature = "gpui-kit", not(feature = "gpui-fast")))]
+extern crate gpui_kit_backend as gpui;
+
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Div, ImageSource, InteractiveElement, Interactivity, IntoElement, ObjectFit,
-    ParentElement as _, Pixels, RenderOnce, StyleRefinement, Styled, StyledImage as _, Window,
-    div, img, px,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, ImageSource, InteractiveElement,
+    Interactivity, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderOnce, StyleRefinement,
+    Styled, StyledImage as _, Window, div, img, px,
 };
-use gpui_component::{Size, Sizable, StyledExt as _};
+use gpui_component::{Sizable, Size, StyledExt as _};
+
+/// Duration of the optional [`Image::fade_in`].
+const FADE_IN_DURATION: Duration = Duration::from_millis(200);
+
+/// Linear one-shot animation for [`Image::fade_in`].
+fn fade_in_animation() -> Animation {
+    Animation::new(FADE_IN_DURATION)
+}
+
+/// Element id for the fade-in, derived from the bitmap id when available so
+/// a new source remounts the animation (a fresh fade) instead of continuing
+/// the old one; static sources fade once on mount.
+fn fade_in_id(source: &ImageSource) -> ElementId {
+    let seed = match source {
+        ImageSource::Image(image) => image.id as usize,
+        _ => 0,
+    };
+    ElementId::named_usize("gpui-image-fade-in", seed)
+}
 
 /// Default outer-box edge for [`Image`] per [`Size`].
 ///
@@ -78,6 +99,7 @@ pub struct Image {
     aspect_ratio: Option<f32>,
     fallback: Option<AnyElement>,
     size: Size,
+    fade_in: bool,
 }
 
 impl Image {
@@ -91,6 +113,7 @@ impl Image {
             aspect_ratio: None,
             fallback: None,
             size: Size::Medium,
+            fade_in: false,
         }
     }
 
@@ -126,6 +149,16 @@ impl Image {
     pub fn has_source(&self) -> bool {
         self.source.is_some()
     }
+
+    /// Fade the bitmap in over [`FADE_IN_DURATION`] when it first appears.
+    ///
+    /// Off by default. The fade restarts when the source is a bridge-built
+    /// [`ImageSource::Image`] whose bitmap id changes (each pipeline output is
+    /// a fresh bitmap), and otherwise runs once on mount.
+    pub fn fade_in(mut self, fade_in: bool) -> Self {
+        self.fade_in = fade_in;
+        self
+    }
 }
 
 impl Default for Image {
@@ -156,9 +189,19 @@ impl InteractiveElement for Image {
 impl RenderOnce for Image {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let picture = self.source.map(|source| {
-            img(source)
-                .size_full()
-                .object_fit(self.object_fit)
+            let picture = img(source.clone()).size_full().object_fit(self.object_fit);
+            let picture = if self.fade_in {
+                picture
+                    .with_animation(
+                        fade_in_id(&source),
+                        fade_in_animation(),
+                        |picture, delta| picture.opacity(delta),
+                    )
+                    .into_any_element()
+            } else {
+                picture.into_any_element()
+            };
+            picture
         });
         let centered_fallback = self.fallback.map(|fallback| {
             div()
@@ -241,13 +284,7 @@ mod tests {
 
     #[test]
     fn test_image_box_sizes_grow_with_size() {
-        let edges = [
-            Size::XSmall,
-            Size::Small,
-            Size::Medium,
-            Size::Large,
-        ]
-        .map(image_box_size);
+        let edges = [Size::XSmall, Size::Small, Size::Medium, Size::Large].map(image_box_size);
         assert!(edges.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -272,5 +309,11 @@ mod tests {
     fn test_image_fallback_builder() {
         let fallback = ImageFallback::new().child(div().size(px(8.)));
         assert_eq!(fallback.children.len(), 1);
+    }
+
+    #[test]
+    fn test_image_fade_in_defaults_off() {
+        assert!(!Image::new().fade_in);
+        assert!(Image::new().fade_in(true).fade_in);
     }
 }

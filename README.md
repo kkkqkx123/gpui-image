@@ -40,15 +40,26 @@ with upstream is a submodule pointer bump with no textual conflicts.
 ## Example
 
 ```rust,ignore
-use gpui_image::core::{EncodedFormat, Filter, ImageBuffer};
+use gpui_image::core::{EncodableFormat, Filter, ImageBuffer};
 
 let buffer = ImageBuffer::decode(&bytes)?
     .thumbnail(512)
     .filter(Filter::unsharp(1.0, 5));
-let encoded = buffer.to_encoded(EncodedFormat::Png)?;
-let source = gpui_image::bridge::ImageSource::from(encoded);
+let encoded = buffer.to_encoded(EncodableFormat::Png)?;
+let source = gpui_image::bridge::image_source(encoded);
 ```
 
-See `examples/image_demo` for a runnable application and
+## Formats
+
+Decode (feature-gated): PNG, JPEG, GIF, WebP, BMP by default; TIFF and AVIF
+opt-in via `tiff` / `avif`. Encode (`EncodableFormat`): PNG, JPEG, GIF, WebP,
+BMP, TIFF. SVG is neither decoded nor encoded — it travels as an
+[`EncodedImage::passthrough`] and GPUI renders it itself. AVIF is decode-only:
+GPUI has no AVIF `ImageFormat`, so encoded AVIF could never reach the
+renderer.
+
+See `examples/image_demo` for a runnable application,
+`docs/features.md` for the authoritative list of implemented capabilities
+(including the exact scope of EXIF support), and
 `docs/plan/image-processing-display.md` in the host repository for the full
 design (in Chinese).

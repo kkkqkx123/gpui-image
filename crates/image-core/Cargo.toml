@@ -18,8 +18,10 @@ gif = ["image/gif"]
 webp = ["image/webp"]
 bmp = ["image/bmp"]
 tiff = ["image/tiff"]
+# Decode-only: GPUI has no AVIF `ImageFormat`, so encoded AVIF cannot reach
+# the renderer; the core only reads it.
 avif = ["image/avif"]
-all-formats = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "avif"]
+all-formats = ["png", "jpeg", "gif", "webp", "bmp", "tiff"]
 
 [dependencies]
 image = { version = "0.25", default-features = false }
