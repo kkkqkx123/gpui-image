@@ -35,11 +35,11 @@ gpui-image-core = { path = "crates/image-core", version = "0.1" }
 #
 # The pins track the latest published GPUI Kit release (see the design doc);
 # `script/check-gpui-kit-pin.py` fails CI when they drift.
-gpui-kit-backend = { package = "gpui-pre", version = "=0.3.14", default-features = false, optional = true }
-gpui-fast-backend = { package = "gpui-fast", version = "0.1.19", default-features = false, optional = true }
+gpui-kit-backend = { package = "gpui-pre", version = "=0.3.15", default-features = false, optional = true }
+gpui-fast-backend = { package = "gpui-fast", version = "0.1.20", default-features = false, optional = true }
 # Element naming and sizing follow the styled component library. The pin
 # tracks the latest published gpui-component release, like the GPUI pins.
-gpui-component = { version = "0.11.0", default-features = false, optional = true }
+gpui-component = { version = "0.12.0", default-features = false, optional = true }
 
 [lints]
 workspace = true

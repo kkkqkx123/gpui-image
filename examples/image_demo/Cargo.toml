@@ -9,7 +9,7 @@ description = "Demonstrates gpui-image decoding, processing and display"
 # The published GPUI Kit release supplies the application shell and the GPUI
 # types. The image crates must be built against the same GPUI, so the flavor
 # features below select one GPUI for both.
-gpui-kit = { version = "0.11", default-features = false }
+gpui-kit = { version = "0.12", default-features = false }
 gpui-image = { path = "../..", default-features = false }
 
 [features]
